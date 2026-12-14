@@ -13,6 +13,3 @@ database_name = "mentor-mep-db"
 database_id = "02277229-ec51-45ab-87c6-515a2f53b869"
 migrations_dir = "migrations"
 
-[[r2_buckets]]
-binding = "VIDEOS"
-bucket_name = "mentor-mep-videos"
