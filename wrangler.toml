@@ -1,0 +1,18 @@
+name = "mentor-mep-lms"
+main = "src/index.js"
+compatibility_date = "2026-12-14"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mentor-mep-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "VIDEOS"
+bucket_name = "mentor-mep-videos"
