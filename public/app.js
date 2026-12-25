@@ -22,7 +22,8 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     sessionStorage.setItem('mentor_token', data.token);
     sessionStorage.setItem('mentor_user', JSON.stringify(data.user));
     message.style.color = '#18794e';
-    message.textContent = 'Login successful. Student dashboard is the next module to enable.';
+    if (data.user.role === 'admin') { message.textContent = 'Admin login successful. Opening dashboard…'; location.href = '/admin.html'; return; }
+    message.textContent = 'Login successful. Student dashboard is not enabled yet.';
   } catch (err) {
     message.style.color = '#b33';
     message.textContent = err.message || 'Network error. Please try again.';
