@@ -228,6 +228,7 @@ async function routeAdmin(request, url, env) {
 
 // ---------- Router ----------
 export default {
+  // ---------- Router ----------
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders(env) });
     const url = new URL(request.url);
