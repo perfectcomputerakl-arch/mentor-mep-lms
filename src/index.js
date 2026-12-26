@@ -236,6 +236,29 @@ export default {
         const row = await env.DB.prepare("SELECT 1 AS ok").first();
         return json({ success: true, app: "MENTOR MEP", database: row?.ok === 1 ? "connected" : "unknown" }, 200, env);
       }
+      if (url.pathname === "/api/auth/register" && request.method === "POST") return await register(request, env);
+      if (url.pathname === "/api/auth/login" && request.method === "POST") return await login(request, env);
+      if (url.pathname === "/api/courses" && request.method === "GET") return await listCourses(env);
+      if (url.pathname.startsWith("/api/admin/")) return await routeAdmin(request, url, env);
+      if (url.pathname.startsWith("/api/")) return json({ success: false, message: "API route not found" }, 404, env);
+      return await env.ASSETS.fetch(request);
+    } catch (err) {
+      console.error(err);
+      if (String(err?.message || "").includes("UNIQUE constraint failed")) {
+        return json({ success: false, message: "A record with this value already exists." }, 409, env);
+      }
+      return json({ success: false, message: "Server error. Check Worker logs." }, 500, env);
+    }
+  }
+};
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders(env) });
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/api/health" && request.method === "GET") {
+        const row = await env.DB.prepare("SELECT 1 AS ok").first();
+        return json({ success: true, app: "MENTOR MEP", database: row?.ok === 1 ? "connected" : "unknown" }, 200, env);
+      }
       if (url.pathname === "/api/auth/register" && request.method === "POST") return register(request, env);
       if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env);
       if (url.pathname === "/api/courses" && request.method === "GET") return listCourses(env);
