@@ -54,13 +54,14 @@ async function hmacKey(secret, usage) {
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
-async function signToken(user, secret) {
-  const payloadObj = { sub: user.id, role: user.role, exp: Math.floor(Date.now() / 1000) + 86400 };
+async function signToken(user, secret, sid) {
+  const payloadObj = { sub: user.id, role: user.role, sid, exp: Math.floor(Date.now() / 1000) + 86400 };
   const payload = b64url(new TextEncoder().encode(JSON.stringify(payloadObj)));
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret, "sign"), new TextEncoder().encode(payload));
   return `${payload}.${b64url(new Uint8Array(sig))}`;
 }
-// Verifies the signature, then loads the user from D1 so role/status are never taken from the token alone.
+// Verifies the signature, then checks the user, status and session ID in D1.
+// Role and status are never taken from the token alone.
 async function currentUser(request, env) {
   const header = request.headers.get("Authorization") || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -76,8 +77,11 @@ async function currentUser(request, env) {
   let data;
   try { data = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(payload))); } catch { return null; }
   if (!data.sub || data.exp < Math.floor(Date.now() / 1000)) return null;
-  const user = await env.DB.prepare("SELECT id,name,email,role,status FROM users WHERE id=?").bind(data.sub).first();
+  const user = await env.DB.prepare(
+    "SELECT id,name,email,role,status,active_session FROM users WHERE id=?").bind(data.sub).first();
   if (!user || user.status !== "active") return null;
+  // One-device lock: the token's session must match the latest login.
+  if (!data.sid || data.sid !== user.active_session) return null;
   return user;
 }
 async function requireRole(request, env, roles) {
@@ -123,9 +127,19 @@ async function login(request, env) {
     return json({ success: false, message: "Invalid email or password." }, 401, env);
   }
   if (!env.AUTH_SECRET) return json({ success: false, message: "Server is not configured." }, 500, env);
-  const token = await signToken(user, env.AUTH_SECRET);
+  // New login replaces the old session, so any previous device is logged out.
+  const sid = uid();
+  await env.DB.prepare("UPDATE users SET active_session=? WHERE id=?").bind(sid, user.id).run();
+  const token = await signToken(user, env.AUTH_SECRET, sid);
   if (user.role === "admin") await logActivity(env, user.id, "admin.login", user.id);
   return json({ success: true, token, user: { id: user.id, name: user.name, email: user.email, role: user.role } }, 200, env);
+}
+
+async function logout(request, env) {
+  const user = await currentUser(request, env);
+  if (!user) return json({ success: false, message: "Please log in." }, 401, env);
+  await env.DB.prepare("UPDATE users SET active_session=NULL WHERE id=?").bind(user.id).run();
+  return json({ success: true, message: "Logged out." }, 200, env);
 }
 
 async function listCourses(env) {
@@ -238,6 +252,7 @@ export default {
       }
       if (url.pathname === "/api/auth/register" && request.method === "POST") return await register(request, env);
       if (url.pathname === "/api/auth/login" && request.method === "POST") return await login(request, env);
+      if (url.pathname === "/api/auth/logout" && request.method === "POST") return await logout(request, env);
       if (url.pathname === "/api/courses" && request.method === "GET") return await listCourses(env);
       if (url.pathname.startsWith("/api/admin/")) return await routeAdmin(request, url, env);
       if (url.pathname.startsWith("/api/")) return json({ success: false, message: "API route not found" }, 404, env);
