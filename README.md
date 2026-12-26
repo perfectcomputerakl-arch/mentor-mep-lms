@@ -53,46 +53,16 @@ Planned workflow: teacher hosts live class on Zoom; recording is uploaded separa
 6. Add assignments, exams, certificates and placement module.
 7. QA on Android phones and package as Android app.
 
-
-## Admin panel — Phase 1
-
-The first administration module is available at `/admin.html` after deployment. It includes overview metrics, user/student status management, course CRUD, batch creation/listing and audit activity.
-
-### Required Worker secrets
-
-Configure these in Cloudflare Pages/Workers settings (Production and Preview as appropriate):
-
-- `AUTH_SECRET`: a cryptographically random secret of at least 32 characters.
-- `ADMIN_BOOTSTRAP_SECRET`: a temporary one-time secret used only to create the first administrator.
-
-Do not put either secret in GitHub or frontend files.
-
-### Apply the new migration
-
-Run:
-
-```bash
-npx wrangler d1 migrations apply mentor-mep-db --remote
-```
-
-### Create the first administrator
-
-Only after setting both secrets and applying migrations, send a POST request to `/api/admin/bootstrap` with JSON:
-
-```json
-{"name":"Institute Admin","email":"admin@example.com","password":"Use-A-Unique-Password-12"}
-```
-
-Include the header `X-Admin-Bootstrap: <your ADMIN_BOOTSTRAP_SECRET>`. Use a secure API client; never share the secret in chat or commit it. The endpoint closes permanently once an admin exists. After successful creation, remove `ADMIN_BOOTSTRAP_SECRET` from Worker settings.
-
-The admin signs in through the homepage Student Login form; accounts with the `admin` role are redirected to `/admin.html`.
-
-### Current Phase 1 scope
-
-- Admin overview metrics and recent audit activity
-- Student/user listing and account activation/suspension
-- Course create, edit and publish/draft controls
-- Batch creation and listing
-- Server-side role checks and signed 24-hour authentication tokens
-
-Not yet implemented: teacher assignment UI, enrollment management, payment reconciliation, full reports, student portal and instructor portal. These remain later phases.
+## Phase 1 admin (backend)
+- Apply migration: `npx wrangler d1 migrations apply mentor-mep-db --remote`
+- Create the first admin (public registration never creates admins). Register the account normally, then run:
+  `npx wrangler d1 execute mentor-mep-db --remote --command "UPDATE users SET role='admin' WHERE email='you@example.com'"`
+- Admin API (Bearer token from login, admin role required):
+  - `GET /api/admin/stats`
+  - `GET /api/admin/students?q=`
+  - `PATCH /api/admin/students/:id/status` with `{ "status": "active|inactive|suspended" }`
+  - `GET /api/admin/courses`, `POST /api/admin/courses` with `{ title, slug?, category?, description?, duration_label?, fee_paise, published? }`
+  - `GET /api/admin/logs`
+- Payments count as revenue only when `status = 'succeeded'`.
+- Recording access: `lessons.uploaded_at` and `lessons.access_expires_at` (upload date + 5 days). Playback endpoint comes in Phase 5.
+- Live classes use Google Meet links, stored in `batches.zoom_url` (column name kept for compatibility).
