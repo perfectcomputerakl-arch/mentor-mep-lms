@@ -1,163 +1,252 @@
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "https://mentor-mep.pages.dev",
-  "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization"
-};
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: { "Content-Type":"application/json; charset=utf-8", ...corsHeaders } });
+const ALLOWED_ROLES_ADMIN = ["admin"];
+const STATUS_VALUES = ["active", "inactive", "suspended"];
+
+function corsHeaders(env) {
+  // Same-origin by default (Worker serves the site). Set PUBLIC_ORIGIN for any other origin.
+  return env.PUBLIC_ORIGIN
+    ? { "Access-Control-Allow-Origin": env.PUBLIC_ORIGIN, "Vary": "Origin",
+        "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type,Authorization" }
+    : {};
 }
-function uid(){ return crypto.randomUUID(); }
-async function hashPassword(password,salt){
-  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
-  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:new TextEncoder().encode(salt),iterations:150000,hash:"SHA-256"},key,256);
-  return [...new Uint8Array(bits)].map(x=>x.toString(16).padStart(2,"0")).join("");
+
+function json(data, status = 200, env = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders(env) }
+  });
 }
-async function makePasswordHash(password){const salt=uid();return `${salt}:${await hashPassword(password,salt)}`;}
-async function verifyPassword(password,stored){const [salt,expected]=String(stored||"").split(":");return !!salt&&!!expected&&(await hashPassword(password,salt))===expected;}
-function b64urlEncode(value){return btoa(unescape(encodeURIComponent(value))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");}
-function b64urlDecode(value){return decodeURIComponent(escape(atob(value.replace(/-/g,"+").replace(/_/g,"/"))));}
-async function signToken(user,secret){
-  const payload=b64urlEncode(JSON.stringify({sub:user.id,exp:Math.floor(Date.now()/1000)+86400}));
-  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
-  const sig=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(payload));
-  return `${payload}.${btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_")}`;
+function uid() { return crypto.randomUUID(); }
+function slugify(s) {
+  return String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
-async function currentUser(request,env){
-  if(!env.AUTH_SECRET || env.AUTH_SECRET.length<32) return null;
-  const token=(request.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"");
-  const [payload,signature]=token.split(".");
-  if(!payload||!signature) return null;
-  try{
-    const sig=Uint8Array.from(atob(signature.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
-    const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.AUTH_SECRET),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
-    if(!await crypto.subtle.verify("HMAC",key,sig,new TextEncoder().encode(payload))) return null;
-    const data=JSON.parse(b64urlDecode(payload));
-    if(data.exp<Date.now()/1000) return null;
-    const user=await env.DB.prepare("SELECT id,name,email,role,status FROM users WHERE id=?").bind(data.sub).first();
-    return user&&user.status==="active"?user:null;
-  }catch{return null;}
+async function readJson(request) {
+  try { return await request.json(); } catch { return null; }
 }
-async function audit(env,actor,action,targetType,targetId,details=""){
-  await env.DB.prepare("INSERT INTO audit_logs(id,actor_id,action,target_type,target_id,details) VALUES(?,?,?,?,?,?)")
-    .bind(uid(),actor?.id||null,action,targetType,targetId||null,String(details).slice(0,500)).run();
+
+async function hashPassword(password, salt) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: enc.encode(salt), iterations: 150000, hash: "SHA-256" }, key, 256);
+  return [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
-function slugify(s){return s.toLowerCase().trim().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,70);}
-function validEmail(s){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);}
-export default {
- async fetch(request,env){
-  if(request.method==="OPTIONS") return new Response(null,{headers:corsHeaders});
-  const url=new URL(request.url), path=url.pathname;
-  try{
-   if(path==="/api/health"){
-    const row=await env.DB.prepare("SELECT 1 AS ok").first();
-    return json({success:true,app:"MENTOR MEP",database:row?.ok===1?"connected":"unknown",adminSetup:!!env.ADMIN_BOOTSTRAP_SECRET,authConfigured:!!env.AUTH_SECRET});
-   }
-   if(path==="/api/auth/register"&&request.method==="POST"){
-    const b=await request.json(),name=String(b.name||"").trim(),email=String(b.email||"").trim().toLowerCase(),phone=String(b.phone||"").trim(),password=String(b.password||"");
-    if(!name||!validEmail(email)||password.length<8) return json({success:false,message:"Name, valid email and password (8+ characters) are required."},400);
-    if(!env.AUTH_SECRET||env.AUTH_SECRET.length<32) return json({success:false,message:"Authentication is not configured. Contact the institute."},503);
-    const id=uid(),ph=await makePasswordHash(password);
-    await env.DB.prepare("INSERT INTO users(id,name,email,phone,password_hash,role) VALUES(?,?,?,?,?,'student')").bind(id,name,email,phone,ph).run();
-    return json({success:true,message:"Registration successful. Please log in."},201);
-   }
-   if(path==="/api/auth/login"&&request.method==="POST"){
-    if(!env.AUTH_SECRET||env.AUTH_SECRET.length<32) return json({success:false,message:"Authentication is not configured."},503);
-    const b=await request.json(),email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");
-    const user=await env.DB.prepare("SELECT id,name,email,password_hash,role,status FROM users WHERE email=?").bind(email).first();
-    if(!user||user.status!=="active"||!(await verifyPassword(password,user.password_hash))) return json({success:false,message:"Invalid email or password."},401);
-    const token=await signToken(user,env.AUTH_SECRET);
-    return json({success:true,token,user:{id:user.id,name:user.name,email:user.email,role:user.role}});
-   }
-   if(path==="/api/admin/bootstrap"&&request.method==="POST"){
-    if(!env.ADMIN_BOOTSTRAP_SECRET||!env.AUTH_SECRET||env.AUTH_SECRET.length<32) return json({success:false,message:"Admin bootstrap secrets are not configured."},503);
-    const existing=await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin'").first();
-    if(existing?.n>0) return json({success:false,message:"An admin account already exists. Bootstrap is permanently closed."},409);
-    const supplied=request.headers.get("X-Admin-Bootstrap")||"";
-    if(supplied!==env.ADMIN_BOOTSTRAP_SECRET) return json({success:false,message:"Unauthorized."},401);
-    const b=await request.json(),name=String(b.name||"").trim(),email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");
-    if(!name||!validEmail(email)||password.length<12) return json({success:false,message:"Name, valid email and password (minimum 12 characters) are required."},400);
-    const id=uid(),ph=await makePasswordHash(password);
-    await env.DB.prepare("INSERT INTO users(id,name,email,password_hash,role,status) VALUES(?,?,?,?,'admin','active')").bind(id,name,email,ph).run();
-    await audit(env,{id},"admin.bootstrap","user",id,"First administrator created");
-    return json({success:true,message:"Admin account created. Remove ADMIN_BOOTSTRAP_SECRET from Worker settings now."},201);
-   }
-   if(path.startsWith("/api/admin/")){
-    const actor=await currentUser(request,env);
-    if(!actor) return json({success:false,message:"Please sign in again."},401);
-    if(actor.role!=="admin") return json({success:false,message:"Administrator access required."},403);
-    if(path==="/api/admin/me"&&request.method==="GET") return json({success:true,user:actor});
-    if(path==="/api/admin/overview"&&request.method==="GET"){
-      const [u,c,b,e,p,a]=await Promise.all([
-       env.DB.prepare("SELECT COUNT(*) total, SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) active FROM users WHERE role='student'").first(),
-       env.DB.prepare("SELECT COUNT(*) total, SUM(published) published FROM courses").first(),
-       env.DB.prepare("SELECT COUNT(*) total FROM batches").first(),
-       env.DB.prepare("SELECT COUNT(*) total, SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) active FROM enrollments").first(),
-       env.DB.prepare("SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status='paid' THEN amount_paise ELSE 0 END),0) revenue FROM payments").first(),
-       env.DB.prepare("SELECT action,target_type,created_at FROM audit_logs ORDER BY created_at DESC LIMIT 8").all()
-      ]);
-      return json({success:true,stats:{students:u?.total||0,activeStudents:u?.active||0,courses:c?.total||0,publishedCourses:c?.published||0,batches:b?.total||0,enrollments:e?.total||0,activeEnrollments:e?.active||0,payments:p?.total||0,revenuePaise:p?.revenue||0},activity:a.results||[]});
-    }
-    if(path==="/api/admin/users"&&request.method==="GET"){
-      const q="%"+String(url.searchParams.get("q")||"").trim().slice(0,80)+"%";
-      const {results}=await env.DB.prepare("SELECT id,name,email,phone,role,status,created_at FROM users WHERE (?='%%' OR name LIKE ? OR email LIKE ?) ORDER BY created_at DESC LIMIT 100").bind(q,q,q).all();
-      return json({success:true,users:results||[]});
-    }
-    if(path.startsWith("/api/admin/users/")&&request.method==="PATCH"){
-      const id=path.split("/").pop(),b=await request.json(),status=String(b.status||"");
-      if(!["active","inactive","suspended"].includes(status)) return json({success:false,message:"Invalid account status."},400);
-      if(id===actor.id&&status!=="active") return json({success:false,message:"You cannot deactivate your own account."},400);
-      const target=await env.DB.prepare("SELECT id,role FROM users WHERE id=?").bind(id).first();
-      if(!target) return json({success:false,message:"User not found."},404);
-      if(target.role==="admin") return json({success:false,message:"Admin accounts cannot be changed here."},403);
-      await env.DB.prepare("UPDATE users SET status=? WHERE id=?").bind(status,id).run();
-      await audit(env,actor,"user.status", "user",id,status);
-      return json({success:true,message:"User status updated."});
-    }
-    if(path==="/api/admin/courses"&&request.method==="GET"){
-      const {results}=await env.DB.prepare("SELECT c.*, (SELECT COUNT(*) FROM enrollments e WHERE e.course_id=c.id) enrollment_count FROM courses c ORDER BY c.created_at DESC").all();
-      return json({success:true,courses:results||[]});
-    }
-    if(path==="/api/admin/courses"&&request.method==="POST"){
-      const b=await request.json(),title=String(b.title||"").trim(),category=String(b.category||"MEP").trim(),description=String(b.description||"").trim(),duration=String(b.duration_label||"").trim(),fee=Number(b.fee_rupees||0),published=b.published?1:0;
-      if(!title||title.length>150||!Number.isFinite(fee)||fee<0||fee>10000000) return json({success:false,message:"Enter a course title and valid fee."},400);
-      const id=uid(),base=slugify(title)||id.slice(0,8),slug=base+"-"+id.slice(0,6);
-      await env.DB.prepare("INSERT INTO courses(id,title,slug,category,description,duration_label,fee_paise,published) VALUES(?,?,?,?,?,?,?,?)").bind(id,title,slug,category,description,duration,Math.round(fee*100),published).run();
-      await audit(env,actor,"course.create","course",id,title);
-      return json({success:true,message:"Course created.",id},201);
-    }
-    if(path.startsWith("/api/admin/courses/")&&request.method==="PATCH"){
-      const id=path.split("/").pop(),b=await request.json(),title=String(b.title||"").trim(),description=String(b.description||"").trim(),category=String(b.category||"MEP").trim(),duration=String(b.duration_label||"").trim(),fee=Number(b.fee_rupees||0),published=b.published?1:0;
-      if(!title||!Number.isFinite(fee)||fee<0||fee>10000000) return json({success:false,message:"Invalid course details."},400);
-      const r=await env.DB.prepare("UPDATE courses SET title=?,category=?,description=?,duration_label=?,fee_paise=?,published=? WHERE id=?").bind(title,category,description,duration,Math.round(fee*100),published,id).run();
-      if(!r.meta?.changes) return json({success:false,message:"Course not found."},404);
-      await audit(env,actor,"course.update","course",id,title);
-      return json({success:true,message:"Course updated."});
-    }
-    if(path==="/api/admin/batches"&&request.method==="GET"){
-      const {results}=await env.DB.prepare("SELECT b.*,c.title course_title,u.name teacher_name FROM batches b JOIN courses c ON c.id=b.course_id LEFT JOIN users u ON u.id=b.teacher_id ORDER BY b.start_date DESC").all();
-      return json({success:true,batches:results||[]});
-    }
-    if(path==="/api/admin/batches"&&request.method==="POST"){
-      const b=await request.json(),course=String(b.course_id||""),title=String(b.title||"").trim(),start=String(b.start_date||"")||null,end=String(b.end_date||"")||null;
-      if(!course||!title) return json({success:false,message:"Course and batch title are required."},400);
-      const c=await env.DB.prepare("SELECT id FROM courses WHERE id=?").bind(course).first();
-      if(!c) return json({success:false,message:"Selected course not found."},404);
-      const id=uid();
-      await env.DB.prepare("INSERT INTO batches(id,course_id,title,teacher_id,start_date,end_date,status) VALUES(?,?,?,?,?,?,?)").bind(id,course,title,b.teacher_id||null,start,end,"upcoming").run();
-      await audit(env,actor,"batch.create","batch",id,title);
-      return json({success:true,message:"Batch created.",id},201);
-    }
-    return json({success:false,message:"Admin route not found."},404);
-   }
-   if(path==="/api/courses"&&request.method==="GET"){
-    const {results}=await env.DB.prepare("SELECT id,title,slug,category,description,duration_label,fee_paise FROM courses WHERE published=1 ORDER BY created_at DESC").all();
-    return json({success:true,courses:results||[]});
-   }
-   if(path.startsWith("/api/")) return json({success:false,message:"API route not found."},404);
-   return env.ASSETS.fetch(request);
-  }catch(err){
-   if(String(err?.message||"").includes("UNIQUE constraint failed")) return json({success:false,message:"This email or record already exists."},409);
-   return json({success:false,message:"Server error. Check Worker logs.",detail:env.ENVIRONMENT==="development"?String(err):undefined},500);
+async function makePasswordHash(password) {
+  const salt = uid();
+  return `${salt}:${await hashPassword(password, salt)}`;
+}
+async function verifyPassword(password, stored) {
+  const [salt, expected] = String(stored || "").split(":");
+  if (!salt || !expected) return false;
+  return (await hashPassword(password, salt)) === expected;
+}
+
+function b64url(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+function b64urlDecodeToBytes(str) {
+  const b = atob(str.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(b, c => c.charCodeAt(0));
+}
+async function hmacKey(secret, usage) {
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, [usage]);
+}
+async function signToken(user, secret) {
+  const payloadObj = { sub: user.id, role: user.role, exp: Math.floor(Date.now() / 1000) + 86400 };
+  const payload = b64url(new TextEncoder().encode(JSON.stringify(payloadObj)));
+  const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret, "sign"), new TextEncoder().encode(payload));
+  return `${payload}.${b64url(new Uint8Array(sig))}`;
+}
+// Verifies the signature, then loads the user from D1 so role/status are never taken from the token alone.
+async function currentUser(request, env) {
+  const header = request.headers.get("Authorization") || "";
+  const token = header.replace(/^Bearer\s+/i, "").trim();
+  if (!token || !env.AUTH_SECRET) return null;
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) return null;
+  let valid = false;
+  try {
+    valid = await crypto.subtle.verify("HMAC", await hmacKey(env.AUTH_SECRET, "verify"),
+      b64urlDecodeToBytes(signature), new TextEncoder().encode(payload));
+  } catch { return null; }
+  if (!valid) return null;
+  let data;
+  try { data = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(payload))); } catch { return null; }
+  if (!data.sub || data.exp < Math.floor(Date.now() / 1000)) return null;
+  const user = await env.DB.prepare("SELECT id,name,email,role,status FROM users WHERE id=?").bind(data.sub).first();
+  if (!user || user.status !== "active") return null;
+  return user;
+}
+async function requireRole(request, env, roles) {
+  const user = await currentUser(request, env);
+  if (!user) return { error: json({ success: false, message: "Please log in." }, 401, env) };
+  if (!roles.includes(user.role)) return { error: json({ success: false, message: "Not allowed." }, 403, env) };
+  return { user };
+}
+async function logActivity(env, actorId, action, target, detail = "") {
+  await env.DB.prepare("INSERT INTO activity_logs (id,actor_id,action,target,detail) VALUES (?,?,?,?,?)")
+    .bind(uid(), actorId, action, target || null, String(detail).slice(0, 500)).run();
+}
+
+// ---------- Public handlers ----------
+async function register(request, env) {
+  const body = await readJson(request);
+  if (!body) return json({ success: false, message: "Invalid request body." }, 400, env);
+  const name = String(body.name || "").trim();
+  const email = String(body.email || "").trim().toLowerCase();
+  const phone = String(body.phone || "").trim();
+  const password = String(body.password || "");
+  if (!name || !email || password.length < 8) {
+    return json({ success: false, message: "Name, valid email and password (8+ characters) are required." }, 400, env);
   }
- }
+  // Admin accounts are never created through public registration.
+  if (env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.toLowerCase()) {
+    return json({ success: false, message: "This email cannot be registered here." }, 403, env);
+  }
+  const password_hash = await makePasswordHash(password);
+  await env.DB.prepare("INSERT INTO users (id,name,email,phone,password_hash,role) VALUES (?,?,?,?,?,'student')")
+    .bind(uid(), name, email, phone, password_hash).run();
+  return json({ success: true, message: "Registration successful. Please log in." }, 201, env);
+}
+
+async function login(request, env) {
+  const body = await readJson(request);
+  if (!body) return json({ success: false, message: "Invalid request body." }, 400, env);
+  const email = String(body.email || "").trim().toLowerCase();
+  const password = String(body.password || "");
+  const user = await env.DB.prepare(
+    "SELECT id,name,email,password_hash,role,status FROM users WHERE email=?").bind(email).first();
+  if (!user || user.status !== "active" || !(await verifyPassword(password, user.password_hash))) {
+    return json({ success: false, message: "Invalid email or password." }, 401, env);
+  }
+  if (!env.AUTH_SECRET) return json({ success: false, message: "Server is not configured." }, 500, env);
+  const token = await signToken(user, env.AUTH_SECRET);
+  if (user.role === "admin") await logActivity(env, user.id, "admin.login", user.id);
+  return json({ success: true, token, user: { id: user.id, name: user.name, email: user.email, role: user.role } }, 200, env);
+}
+
+async function listCourses(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id,title,slug,category,description,duration_label,fee_paise FROM courses WHERE published=1 ORDER BY created_at DESC").all();
+  return json({ success: true, courses: results || [] }, 200, env);
+}
+
+// ---------- Admin handlers ----------
+async function adminStats(env) {
+  const one = async (sql, ...binds) => (await env.DB.prepare(sql).bind(...binds).first());
+  const [students, activeStudents, courses, activeBatches, enrollments, revenue, recentUsers, recentPayments] = await Promise.all([
+    one("SELECT COUNT(*) n FROM users WHERE role='student'"),
+    one("SELECT COUNT(*) n FROM users WHERE role='student' AND status='active'"),
+    one("SELECT COUNT(*) n FROM courses"),
+    one("SELECT COUNT(*) n FROM batches WHERE status='active'"),
+    one("SELECT COUNT(*) n FROM enrollments"),
+    one("SELECT COALESCE(SUM(amount_paise),0) s FROM payments WHERE status='succeeded'"),
+    env.DB.prepare("SELECT id,name,email,created_at FROM users WHERE role='student' ORDER BY created_at DESC LIMIT 5").all(),
+    env.DB.prepare(`SELECT p.id,p.amount_paise,p.status,p.created_at,u.name AS student_name
+                    FROM payments p JOIN users u ON u.id=p.student_id ORDER BY p.created_at DESC LIMIT 5`).all(),
+  ]);
+  return {
+    totals: {
+      students: students.n, activeStudents: activeStudents.n, courses: courses.n,
+      activeBatches: activeBatches.n, enrollments: enrollments.n, revenuePaise: revenue.s
+    },
+    recentRegistrations: recentUsers.results || [],
+    recentPayments: recentPayments.results || []
+  };
+}
+
+async function listStudents(url, env) {
+  const q = (url.searchParams.get("q") || "").trim();
+  const like = `%${q}%`;
+  const { results } = await env.DB.prepare(
+    `SELECT id,name,email,phone,status,created_at FROM users
+     WHERE role='student' AND (name LIKE ? OR email LIKE ? OR phone LIKE ?)
+     ORDER BY created_at DESC LIMIT 100`).bind(like, like, like).all();
+  return json({ success: true, students: results || [] }, 200, env);
+}
+
+async function setStudentStatus(id, request, actor, env) {
+  const body = await readJson(request);
+  const status = String(body?.status || "");
+  if (!STATUS_VALUES.includes(status)) return json({ success: false, message: "Invalid status." }, 400, env);
+  const res = await env.DB.prepare("UPDATE users SET status=? WHERE id=? AND role='student'").bind(status, id).run();
+  if (!res.meta || res.meta.changes === 0) return json({ success: false, message: "Student not found." }, 404, env);
+  await logActivity(env, actor.id, "student.status", id, status);
+  return json({ success: true, message: `Student status set to ${status}.` }, 200, env);
+}
+
+async function listCoursesAdmin(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id,title,slug,category,description,duration_label,fee_paise,published,created_at FROM courses ORDER BY created_at DESC").all();
+  return json({ success: true, courses: results || [] }, 200, env);
+}
+
+async function createCourse(request, actor, env) {
+  const body = await readJson(request);
+  if (!body) return json({ success: false, message: "Invalid request body." }, 400, env);
+  const title = String(body.title || "").trim();
+  const slug = slugify(body.slug || title);
+  const fee = Number(body.fee_paise);
+  if (!title || !slug) return json({ success: false, message: "Course title is required." }, 400, env);
+  if (!Number.isInteger(fee) || fee < 0) return json({ success: false, message: "Fee must be a whole number of paise, 0 or more." }, 400, env);
+  const id = uid();
+  await env.DB.prepare(
+    "INSERT INTO courses (id,title,slug,category,description,duration_label,fee_paise,published) VALUES (?,?,?,?,?,?,?,?)")
+    .bind(id, title, slug, String(body.category || "MEP").trim(), String(body.description || ""),
+      String(body.duration_label || ""), fee, body.published ? 1 : 0).run();
+  await logActivity(env, actor.id, "course.create", id, title);
+  return json({ success: true, id, message: "Course created." }, 201, env);
+}
+
+async function listLogs(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT l.id,l.action,l.target,l.detail,l.created_at,u.name AS actor_name
+     FROM activity_logs l LEFT JOIN users u ON u.id=l.actor_id
+     ORDER BY l.created_at DESC LIMIT 100`).all();
+  return json({ success: true, logs: results || [] }, 200, env);
+}
+
+async function routeAdmin(request, url, env) {
+  const auth = await requireRole(request, env, ALLOWED_ROLES_ADMIN);
+  if (auth.error) return auth.error;
+  const actor = auth.user;
+  const p = url.pathname;
+  const m = request.method;
+
+  if (p === "/api/admin/stats" && m === "GET") return json({ success: true, ...(await adminStats(env)) }, 200, env);
+  if (p === "/api/admin/students" && m === "GET") return listStudents(url, env);
+  const sm = p.match(/^\/api\/admin\/students\/([^/]+)\/status$/);
+  if (sm && m === "PATCH") return setStudentStatus(sm[1], request, actor, env);
+  if (p === "/api/admin/courses" && m === "GET") return listCoursesAdmin(env);
+  if (p === "/api/admin/courses" && m === "POST") return createCourse(request, actor, env);
+  if (p === "/api/admin/logs" && m === "GET") return listLogs(env);
+  return json({ success: false, message: "API route not found" }, 404, env);
+}
+
+// ---------- Router ----------
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders(env) });
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/api/health" && request.method === "GET") {
+        const row = await env.DB.prepare("SELECT 1 AS ok").first();
+        return json({ success: true, app: "MENTOR MEP", database: row?.ok === 1 ? "connected" : "unknown" }, 200, env);
+      }
+      if (url.pathname === "/api/auth/register" && request.method === "POST") return register(request, env);
+      if (url.pathname === "/api/auth/login" && request.method === "POST") return login(request, env);
+      if (url.pathname === "/api/courses" && request.method === "GET") return listCourses(env);
+      if (url.pathname.startsWith("/api/admin/")) return routeAdmin(request, url, env);
+      if (url.pathname.startsWith("/api/")) return json({ success: false, message: "API route not found" }, 404, env);
+      return env.ASSETS.fetch(request);
+    } catch (err) {
+      if (String(err?.message || "").includes("UNIQUE constraint failed")) {
+        return json({ success: false, message: "A record with this value already exists." }, 409, env);
+      }
+      return json({ success: false, message: "Server error. Check Worker logs." }, 500, env);
+    }
+  }
 };
