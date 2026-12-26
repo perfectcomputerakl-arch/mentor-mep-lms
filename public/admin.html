@@ -1,11 +1,256 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#102b55"><title>MENTOR MEP | Admin</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/admin.css"></head>
-<body class="admin-body"><header class="admin-top"><a class="brand" href="/"><span class="brandmark">M</span><span>MENTOR <b>MEP</b><small>ADMIN CONSOLE</small></span></a><div><span id="adminName">Administrator</span><button class="btn btn-outline" id="logout">Log out</button></div></header>
-<main class="admin-wrap"><aside class="admin-side"><div class="side-label">WORKSPACE</div><button class="side-link active" data-view="overview">Overview</button><button class="side-link" data-view="users">Students & Users</button><button class="side-link" data-view="courses">Courses</button><button class="side-link" data-view="batches">Batches</button><p class="side-note">MENTOR MEP<br>Institute Management</p></aside>
-<section class="admin-content"><div class="admin-heading"><div><div class="eyebrow">INSTITUTE CONTROL CENTER</div><h1 id="viewTitle">Dashboard overview</h1></div><button class="btn btn-gold" id="refresh">Refresh data</button></div><div id="notice" class="notice"></div>
-<div id="overviewView"><div class="metric-grid" id="metrics"></div><div class="panel"><h2>Recent administration activity</h2><div id="activity" class="table-wrap">Loading…</div></div></div>
-<div id="usersView" hidden><div class="panel"><div class="panel-head"><h2>Students & users</h2><input id="userSearch" placeholder="Search name or email"></div><div id="usersTable" class="table-wrap">Loading…</div></div></div>
-<div id="coursesView" hidden><div class="panel"><div class="panel-head"><h2>Course catalogue</h2><button class="btn btn-gold" id="addCourse">+ Add course</button></div><div id="coursesTable" class="table-wrap">Loading…</div></div></div>
-<div id="batchesView" hidden><div class="panel"><div class="panel-head"><h2>Training batches</h2><button class="btn btn-gold" id="addBatch">+ Add batch</button></div><div id="batchesTable" class="table-wrap">Loading…</div></div></div>
-</section></main>
-<div class="modal-backdrop" id="adminModal"><div class="modal admin-modal"><button class="close" id="modalClose">×</button><div id="modalContent"></div></div></div><script src="/admin.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MENTOR MEP Admin</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6f8;color:#1d2530}
+  .hidden{display:none !important}
+  header{background:#0b3d2e;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  header b{font-size:16px}
+  nav{display:flex;gap:6px;overflow-x:auto;background:#fff;padding:8px;border-bottom:1px solid #dde3ea}
+  nav button{border:1px solid #cfd8e3;background:#fff;padding:8px 14px;border-radius:20px;cursor:pointer;white-space:nowrap}
+  nav button.on{background:#0b3d2e;color:#fff;border-color:#0b3d2e}
+  main{padding:14px;max-width:900px;margin:auto}
+  .card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+  .card{background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .card small{display:block;color:#6b7785;margin-bottom:6px}
+  .card b{font-size:20px}
+  .box{background:#fff;border-radius:10px;padding:14px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .box h3{margin:0 0 10px;font-size:16px}
+  ul{list-style:none;margin:0;padding:0}
+  li{padding:8px 0;border-bottom:1px solid #eef1f5;font-size:14px}
+  input,select,textarea{width:100%;padding:10px;border:1px solid #cfd8e3;border-radius:8px;font-size:15px;margin-bottom:10px;background:#fff}
+  textarea{min-height:70px}
+  button.primary{background:#0b3d2e;color:#fff;border:0;padding:11px 16px;border-radius:8px;font-size:15px;cursor:pointer;width:100%}
+  button.small{padding:6px 10px;border-radius:6px;border:1px solid #cfd8e3;background:#fff;cursor:pointer;font-size:13px}
+  button.danger{border-color:#c0392b;color:#c0392b}
+  .student{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;background:#e8eef4;color:#334}
+  .badge.active{background:#dff3e5;color:#1d6b33}
+  .badge.inactive,.badge.suspended{background:#fbe5e1;color:#9b2c1d}
+  .msg{font-size:14px;margin:6px 0;min-height:18px}
+  .ok{color:#1d6b33}.err{color:#b03a2e}
+  .login{max-width:360px;margin:60px auto;background:#fff;padding:22px;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+  .row input{margin:0;flex:1;min-width:160px}
+</style>
+</head>
+<body>
+
+<div id="login" class="login hidden">
+  <h2 style="margin-top:0">Admin Login</h2>
+  <form id="loginForm">
+    <input id="email" type="email" placeholder="Admin email" required>
+    <input id="password" type="password" placeholder="Password" required>
+    <button class="primary" type="submit">Sign in</button>
+    <div id="loginMsg" class="msg err"></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <b>MENTOR MEP Admin</b>
+    <span><span id="who"></span> &nbsp; <button class="small" id="logoutBtn">Logout</button></span>
+  </header>
+  <nav>
+    <button data-tab="dashboard" class="on">Dashboard</button>
+    <button data-tab="students">Students</button>
+    <button data-tab="courses">Courses</button>
+    <button data-tab="logs">Activity</button>
+  </nav>
+  <main>
+    <section id="dashboard" class="tab">
+      <div id="cards" class="card-grid"></div>
+      <div class="box"><h3>Recent registrations</h3><ul id="recentReg"></ul></div>
+      <div class="box"><h3>Recent payments</h3><ul id="recentPay"></ul></div>
+    </section>
+
+    <section id="students" class="tab hidden">
+      <div class="box">
+        <input id="q" type="search" placeholder="Search by name, email or phone">
+      </div>
+      <div id="studentList"></div>
+      <div id="studentMsg" class="msg"></div>
+    </section>
+
+    <section id="courses" class="tab hidden">
+      <div class="box">
+        <h3>Add course</h3>
+        <form id="courseForm">
+          <input id="c_title" placeholder="Course title" required>
+          <select id="c_category">
+            <option>HVAC Design & Drafting</option>
+            <option>Plumbing Design & Drafting</option>
+            <option>Fire Fighting Design</option>
+            <option>Electrical Design</option>
+            <option>Revit MEP</option>
+            <option>BIM Modelling</option>
+            <option>AutoCAD MEP</option>
+            <option>Quantity Surveying</option>
+            <option>MEP Project Management</option>
+          </select>
+          <textarea id="c_desc" placeholder="Description"></textarea>
+          <input id="c_duration" placeholder="Duration, e.g. 3 months">
+          <input id="c_fee" type="number" min="0" step="1" placeholder="Fee in rupees, e.g. 15000" required>
+          <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input id="c_pub" type="checkbox" style="width:auto;margin:0"> Publish now</label>
+          <button class="primary" type="submit">Save course</button>
+          <div id="courseMsg" class="msg"></div>
+        </form>
+      </div>
+      <div class="box"><h3>All courses</h3><ul id="courseList"></ul></div>
+    </section>
+
+    <section id="logs" class="tab hidden">
+      <div class="box"><h3>Activity logs</h3><ul id="logList"></ul></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = s => {
+  if (!s) return '-';
+  const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
+  return isNaN(d) ? s : d.toLocaleString('en-IN');
+};
+const rupees = p => '₹' + (Number(p || 0) / 100).toLocaleString('en-IN');
+const flash = (el, text, ok) => { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+
+async function api(path, opts = {}) {
+  const token = sessionStorage.getItem('mm_token');
+  const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(opts.headers || {}) };
+  const res = await fetch(path, { ...opts, headers });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401) logout();
+  return { status: res.status, data };
+}
+
+function logout() { sessionStorage.removeItem('mm_token'); location.reload(); }
+
+// ----- Login -----
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#loginMsg').textContent = '';
+  const r = await fetch('/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: $('#email').value.trim(), password: $('#password').value })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!d.success) { $('#loginMsg').textContent = d.message || 'Login failed'; return; }
+  if (d.user.role !== 'admin') { $('#loginMsg').textContent = 'This account is not an admin.'; return; }
+  sessionStorage.setItem('mm_token', d.token);
+  start(d.user.name);
+});
+
+function start(name) {
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#who').textContent = name || '';
+  show('dashboard');
+}
+
+$('#logoutBtn').addEventListener('click', logout);
+
+// ----- Tabs -----
+document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => show(b.dataset.tab)));
+
+function show(tab) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('hidden', s.id !== tab));
+  ({ dashboard: loadDash, students: loadStudents, courses: loadCourses, logs: loadLogs })[tab]();
+}
+
+// ----- Dashboard -----
+async function loadDash() {
+  const { data } = await api('/api/admin/stats');
+  if (!data.success) return;
+  const t = data.totals;
+  $('#cards').innerHTML = [
+    ['Total students', t.students], ['Active students', t.activeStudents], ['Courses', t.courses],
+    ['Active batches', t.activeBatches], ['Enrollments', t.enrollments], ['Revenue', rupees(t.revenuePaise)]
+  ].map(([k, v]) => `<div class="card"><small>${k}</small><b>${esc(v)}</b></div>`).join('');
+  $('#recentReg').innerHTML = data.recentRegistrations.map(r =>
+    `<li>${esc(r.name)} · ${esc(r.email)} · ${fmtDate(r.created_at)}</li>`).join('') || '<li>No registrations yet</li>';
+  $('#recentPay').innerHTML = data.recentPayments.map(p =>
+    `<li>${rupees(p.amount_paise)} · ${esc(p.student_name)} · ${esc(p.status)}</li>`).join('') || '<li>No payments yet</li>';
+}
+
+// ----- Students -----
+async function loadStudents() {
+  const q = $('#q').value.trim();
+  const { data } = await api('/api/admin/students?q=' + encodeURIComponent(q));
+  if (!data.success) return;
+  $('#studentList').innerHTML = data.students.map(s => `
+    <div class="student">
+      <div class="row"><b>${esc(s.name)}</b> <span class="badge ${esc(s.status)}">${esc(s.status)}</span></div>
+      <div style="font-size:14px;color:#56606b">${esc(s.email)} ${s.phone ? '· ' + esc(s.phone) : ''}</div>
+      <div style="font-size:12px;color:#8a94a0;margin:4px 0 8px">Joined ${fmtDate(s.created_at)}</div>
+      ${s.status === 'active'
+        ? `<button class="small danger" data-id="${esc(s.id)}" data-set="inactive">Deactivate</button>`
+        : `<button class="small" data-id="${esc(s.id)}" data-set="active">Activate</button>`}
+    </div>`).join('') || '<p style="color:#6b7785">No students found.</p>';
+}
+
+$('#q').addEventListener('input', loadStudents);
+
+$('#studentList').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-set]');
+  if (!b) return;
+  if (b.dataset.set === 'inactive' && !confirm('Is student ka login band ho jayega. Continue?')) return;
+  const { data } = await api(`/api/admin/students/${b.dataset.id}/status`, {
+    method: 'PATCH', body: JSON.stringify({ status: b.dataset.set })
+  });
+  flash($('#studentMsg'), data.message || 'Failed', !!data.success);
+  loadStudents();
+});
+
+// ----- Courses -----
+async function loadCourses() {
+  const { data } = await api('/api/admin/courses');
+  if (!data.success) return;
+  $('#courseList').innerHTML = data.courses.map(c =>
+    `<li><b>${esc(c.title)}</b> · ${esc(c.category)} · ${rupees(c.fee_paise)} · ${c.published ? 'Published' : 'Draft'}</li>`
+  ).join('') || '<li>No courses yet</li>';
+}
+
+$('#courseForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const rupeesInput = Number($('#c_fee').value);
+  const body = {
+    title: $('#c_title').value.trim(),
+    category: $('#c_category').value,
+    description: $('#c_desc').value.trim(),
+    duration_label: $('#c_duration').value.trim(),
+    fee_paise: Math.round(rupeesInput * 100),
+    published: $('#c_pub').checked
+  };
+  const { data } = await api('/api/admin/courses', { method: 'POST', body: JSON.stringify(body) });
+  flash($('#courseMsg'), data.message || 'Failed', !!data.success);
+  if (data.success) { e.target.reset(); loadCourses(); }
+});
+
+// ----- Logs -----
+async function loadLogs() {
+  const { data } = await api('/api/admin/logs');
+  if (!data.success) return;
+  $('#logList').innerHTML = data.logs.map(l =>
+    `<li>${fmtDate(l.created_at)} · <b>${esc(l.actor_name || 'system')}</b> · ${esc(l.action)} ${l.detail ? '· ' + esc(l.detail) : ''}</li>`
+  ).join('') || '<li>No activity yet</li>';
+}
+
+// ----- Start -----
+if (sessionStorage.getItem('mm_token')) {
+  api('/api/admin/stats').then(({ status }) => {
+    if (status === 200) start(); else sessionStorage.removeItem('mm_token');
+  });
+} else {
+  $('#login').classList.remove('hidden');
+}
+</script>
+</body>
+</html>
